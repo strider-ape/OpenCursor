@@ -31,6 +31,7 @@ import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
@@ -49,6 +50,7 @@ import com.opencursor.input.TriggerLayout
 import com.opencursor.R
 import com.opencursor.settings.QuickCursorImport
 import com.opencursor.settings.Settings
+import kotlinx.coroutines.delay
 import kotlin.math.roundToInt
 
 /** Settings pages, mirroring the original app's split into separate screens. */
@@ -68,7 +70,7 @@ private typealias Save = (Settings.() -> Unit) -> Unit
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun SettingsScreen(settings: Settings, serviceEnabled: Boolean, onOpenAccessibility: () -> Unit) {
+fun SettingsScreen(settings: Settings, serviceEnabled: Boolean, serviceRunning: Boolean, onOpenAccessibility: () -> Unit) {
     // Settings live in SharedPreferences, not Compose state; bumping this re-reads them.
     var revision by remember { mutableIntStateOf(0) }
     var page by rememberSaveable { mutableStateOf<Page?>(null) }
@@ -102,7 +104,7 @@ fun SettingsScreen(settings: Settings, serviceEnabled: Boolean, onOpenAccessibil
                 verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
                 when (page) {
-                    null -> Home(serviceEnabled, onOpenAccessibility) { page = it }
+                    null -> Home(serviceEnabled, serviceRunning, onOpenAccessibility) { page = it }
                     Page.TRIGGERS -> TriggersPage(settings, editPortrait, { editPortrait = it }, save)
                     Page.MOVEMENT -> MovementPage(settings, editPortrait, { editPortrait = it }, save)
                     Page.CURSOR -> CursorPage(settings, save)
@@ -119,11 +121,11 @@ fun SettingsScreen(settings: Settings, serviceEnabled: Boolean, onOpenAccessibil
 }
 
 @Composable
-private fun Home(serviceEnabled: Boolean, onOpenAccessibility: () -> Unit, open: (Page) -> Unit) {
+private fun Home(serviceEnabled: Boolean, serviceRunning: Boolean, onOpenAccessibility: () -> Unit, open: (Page) -> Unit) {
     Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.Center) {
         Image(painterResource(R.drawable.logo), contentDescription = "OpenCursor logo", modifier = Modifier.size(88.dp))
     }
-    StatusCard(serviceEnabled, onOpenAccessibility)
+    StatusCard(serviceEnabled, serviceRunning, onOpenAccessibility)
     Card(Modifier.fillMaxWidth()) {
         Page.entries.forEachIndexed { i, p ->
             if (i > 0) HorizontalDivider()
@@ -224,7 +226,7 @@ private fun ColumnScope.TrackerPage(s: Settings, save: Save) {
         }
         SliderRow(
             "Long press time", s.longTapMs.toFloat(), 200f..1000f, 50f, { "${it.roundToInt()} ms" },
-            "How long you hold the pad before it counts as a long press.",
+            "How long you hold the pad before it counts as a long press. The pad's ring turns orange; lift to long-press.",
         ) { save { longTapMs = it.roundToInt() } }
         SliderRow(
             "Hide after", s.hideTimeoutMs.toFloat(), 500f..5000f, 250f, { "%.1f s".format(it / 1000f) },
@@ -246,7 +248,7 @@ private fun ColumnScope.GesturesPage(s: Settings, save: Save) {
         }
         SwitchRow(
             "Long press opens action pie", s.longTapOpensPie,
-            "On: holding the pad opens the action pie. Off: holding the pad does a long press where the cursor points.",
+            "On: holding the pad opens the action pie. Off: hold the pad until it buzzes, then lift to long-press where the cursor points.",
         ) { save { longTapOpensPie = it } }
     }
 }
@@ -296,7 +298,7 @@ private fun ColumnScope.EdgesPage(s: Settings, save: Save) {
 @Composable
 private fun ColumnScope.FeedbackPage(s: Settings, save: Save) {
     SettingsSection {
-        SwitchRow("Vibrate on cursor actions", s.vibrateOnCursorAction, "A short buzz when an edge action lights up or a pie slice is picked.") {
+        SwitchRow("Vibrate on cursor actions", s.vibrateOnCursorAction, "A short buzz when an edge action lights up, a pie slice is picked or a long press is ready.") {
             save { vibrateOnCursorAction = it }
         }
         SwitchRow("Ripple on tap", s.rippleOnClick, "An orange ripple where the cursor taps.") { save { rippleOnClick = it } }
@@ -347,26 +349,45 @@ private fun ColumnScope.BackupPage(save: Save) {
 }
 
 @Composable
-private fun StatusCard(serviceEnabled: Boolean, onOpenAccessibility: () -> Unit) {
-    val colors = if (serviceEnabled) {
+private fun StatusCard(serviceEnabled: Boolean, serviceRunning: Boolean, onOpenAccessibility: () -> Unit) {
+    // Switched on but not running usually means it crashed. Give it a moment first: right after
+    // it's switched on, Android takes a little while to start it.
+    var stalled by remember { mutableStateOf(false) }
+    LaunchedEffect(serviceEnabled, serviceRunning) {
+        stalled = false
+        if (serviceEnabled && !serviceRunning) {
+            delay(STALLED_AFTER_MS)
+            stalled = true
+        }
+    }
+    val working = serviceEnabled && !stalled
+    val colors = if (working) {
         CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
     } else {
         CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer)
     }
     Card(Modifier.fillMaxWidth(), colors = colors) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            Text(if (serviceEnabled) "Cursor is on" else "Cursor is off", style = MaterialTheme.typography.titleMedium)
+            val title = when {
+                stalled -> "Cursor stopped"
+                serviceEnabled -> "Cursor is on"
+                else -> "Cursor is off"
+            }
+            Text(title, style = MaterialTheme.typography.titleMedium)
             Text(
-                if (serviceEnabled) {
-                    "Swipe in from a screen edge to bring up the cursor. Move the round pad to aim, tap it to tap."
-                } else {
-                    "Turn on OpenCursor in Accessibility settings to start."
+                when {
+                    stalled -> "OpenCursor is switched on but isn't running. In Accessibility settings, turn it off and on again."
+                    serviceEnabled -> "Swipe in from a screen edge to bring up the cursor. Move the round pad to aim, tap it to tap."
+                    else -> "Turn on OpenCursor in Accessibility settings to start."
                 },
             )
             Button(onClick = onOpenAccessibility) { Text("Open accessibility settings") }
         }
     }
 }
+
+/** How long the service may stay switched on but not running before the home screen says it stopped. */
+private const val STALLED_AFTER_MS = 3_000L
 
 private fun speedLabel(level: Float): String {
     val factor = Defaults.SPEED_FACTORS[level.roundToInt().coerceIn(0, Defaults.SPEED_FACTORS.lastIndex)]

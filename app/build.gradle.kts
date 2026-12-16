@@ -18,8 +18,8 @@ android {
         applicationId = "com.opencursor"
         minSdk = 26
         targetSdk = 36
-        versionCode = 11
-        versionName = "0.3.5"
+        versionCode = 12
+        versionName = "0.3.6"
     }
 
     signingConfigs {

@@ -17,6 +17,7 @@ import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.LocalContext
 import com.opencursor.service.CursorService
+import com.opencursor.service.ServiceStatus
 import com.opencursor.settings.Settings
 import com.opencursor.ui.SettingsScreen
 
@@ -42,6 +43,7 @@ class MainActivity : ComponentActivity() {
                 SettingsScreen(
                     settings = settings,
                     serviceEnabled = serviceEnabled.value,
+                    serviceRunning = ServiceStatus.running,
                     onOpenAccessibility = { startActivity(Intent(ACTION_ACCESSIBILITY_SETTINGS)) },
                 )
             }

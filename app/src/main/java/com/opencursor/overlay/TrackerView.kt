@@ -15,7 +15,8 @@ import kotlin.math.hypot
 /**
  * The round touch pad under the thumb (SPEC.md §7). Dragging it moves the cursor;
  * a short tap taps at the cursor; a second quick tap is a double tap (when enabled);
- * holding it long-taps; a fast fling or a touch elsewhere dismisses it.
+ * holding it arms a long press, which runs when the finger lifts; a fast fling or a
+ * touch elsewhere dismisses it.
  */
 @SuppressLint("ViewConstructor")
 class TrackerView(
@@ -28,11 +29,19 @@ class TrackerView(
         fun onTrackerMove(centerX: Float, centerY: Float)
         fun onTrackerTap()
         fun onTrackerDoubleTap()
-        fun onTrackerLongTap()
+
+        /** The pad was held still past the long-press time; the finger is still down. */
+        fun onTrackerLongPress()
+
+        /** The finger lifted after a long press without moving: run the long press now. */
+        fun onTrackerLongPressRelease()
         fun onTrackerTouchStart()
 
         /** Finger lifted; [flung] is true when it left the pad fast enough to count as a fling. */
         fun onTrackerTouchEnd(flung: Boolean)
+
+        /** The system took the touch away (for example a system gesture); nothing should run. */
+        fun onTrackerTouchCancelled()
         fun onTouchOutside()
 
         /** While the pie is open, finger moves pick a slice and lifting runs it. */
@@ -62,6 +71,11 @@ class TrackerView(
         strokeWidth = Overlays.dp(context, 3f)
         color = Defaults.TRACKER_OUTSIDE_COLOR
     }
+    private val armedRing = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = Overlays.dp(context, 4f)
+        color = Defaults.EDGE_COLOR
+    }
 
     /** Pad centre in screen coordinates, kept by the engine. */
     var centerX = 0f
@@ -72,17 +86,28 @@ class TrackerView(
     private var grabDx = 0f
     private var grabDy = 0f
     private var moved = false
-    private var longTapped = false
     private var velocity: VelocityTracker? = null
+
+    /** True from the long-press time until the finger lifts or moves away: lifting runs the long press. */
+    private var longPressArmed = false
+        set(value) {
+            if (field == value) return
+            field = value
+            invalidate()
+        }
+
+    /** True once a long press was reached during this touch, even if it was then abandoned. */
+    private var longPressReached = false
 
     /** Set while a first tap waits to see whether a second one follows. */
     private var tapPending = false
 
     private val longTapRunnable = Runnable {
-        if (!moved) {
-            longTapped = true
-            listener.onTrackerLongTap()
-        }
+        if (moved) return@Runnable
+        longPressReached = true
+        listener.onTrackerLongPress()
+        // Unless the engine opened the pie (then lifting picks a slice), lifting now runs the long press.
+        longPressArmed = !pieMode
     }
 
     private val singleTapRunnable = Runnable {
@@ -93,7 +118,7 @@ class TrackerView(
     override fun onDraw(canvas: Canvas) {
         val r = width / 2f
         canvas.drawCircle(r, r, r - outside.strokeWidth, inside)
-        canvas.drawCircle(r, r, r - outside.strokeWidth, outside)
+        canvas.drawCircle(r, r, r - outside.strokeWidth, if (longPressArmed) armedRing else outside)
     }
 
     @SuppressLint("ClickableViewAccessibility")
@@ -108,7 +133,8 @@ class TrackerView(
                 grabDx = x - centerX
                 grabDy = y - centerY
                 moved = false
-                longTapped = false
+                longPressArmed = false
+                longPressReached = false
                 velocity?.recycle()
                 velocity = VelocityTracker.obtain().also { it.addMovement(event) }
                 listener.onTrackerTouchStart()
@@ -122,6 +148,8 @@ class TrackerView(
                 velocity?.addMovement(event)
                 if (!moved && hypot(x - downX, y - downY) > clickDistance) {
                     moved = true
+                    // Moving away after the long press time drops the long press and just moves the cursor.
+                    longPressArmed = false
                     handler.removeCallbacks(longTapRunnable)
                     cancelPendingTap()
                 }
@@ -134,14 +162,21 @@ class TrackerView(
                     listener.onPieRelease()
                     return true
                 }
-                if (!moved && !longTapped) onTapUp()
-                listener.onTrackerTouchEnd(moved && isFling(event))
+                val runLongPress = longPressArmed
+                longPressArmed = false
+                when {
+                    runLongPress -> listener.onTrackerLongPressRelease()
+                    !moved && !longPressReached -> onTapUp()
+                }
+                if (!runLongPress) listener.onTrackerTouchEnd(moved && isFling(event))
                 velocity?.recycle()
                 velocity = null
             }
             MotionEvent.ACTION_CANCEL -> {
                 handler.removeCallbacks(longTapRunnable)
-                listener.onTrackerTouchEnd(false)
+                pieMode = false
+                longPressArmed = false
+                listener.onTrackerTouchCancelled()
                 velocity?.recycle()
                 velocity = null
             }

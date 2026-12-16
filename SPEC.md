@@ -271,3 +271,21 @@ ui/        Compose settings screens, onboarding, Quick Settings tile
 Build order: (1) service + canvas + one trigger + linear mapping + 5 ms tap → usable MVP;
 (2) tracker gestures + global actions; (3) edge actions + pie menu; (4) blacklist, keyboard,
 lock-screen states; (5) remaining actions, backup, workarounds.
+
+## 13. Where OpenCursor differs [ours]
+
+Android's own rules, checked in the AOSP source (`MotionEventInjector`, `GestureDescription`):
+
+- Any real touch cancels an injected gesture that is still running, including one waiting
+  for a `continueStroke` segment, and dispatching a gesture cancels the user's own touch in
+  progress. So OpenCursor injects only once the finger is off the screen:
+  - **Long tap (§7):** holding the pad past the threshold arms it (a buzz, an orange ring);
+    the long press is injected when the finger lifts. Moving away first cancels it.
+  - **Gesture edge actions (§6):** swipes, pinches and taps bound to an edge run on release,
+    not after the hold delay. Non-gesture edge actions still run after the hold delay.
+- `StrokeDescription` throws on any negative coordinate, so every gesture is moved whole
+  onto the screen before it is sent (a swipe up near the top keeps its length).
+- **Trigger zones (§5):** a touch that doesn't swipe into the screen is recorded and played
+  back to the app underneath after the finger lifts, with the strip briefly untouchable,
+  instead of running "trigger tap" actions. A swipe counts as inward when the inward part of
+  its travel is at least half the sideways part.

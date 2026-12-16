@@ -13,11 +13,13 @@ import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.WindowManager
 import androidx.core.content.ContextCompat
 import com.opencursor.Defaults
 import com.opencursor.actions.Action
 import com.opencursor.feedback.Haptics
+import com.opencursor.inject.GestureGeometry
 import com.opencursor.inject.GestureInjector
 import com.opencursor.input.CursorMapper
 import com.opencursor.input.EdgeActionResolver
@@ -29,6 +31,7 @@ import com.opencursor.overlay.PreviewScene
 import com.opencursor.overlay.TrackerView
 import com.opencursor.overlay.TriggerZoneView
 import com.opencursor.settings.Settings
+import kotlin.math.hypot
 
 /**
  * Owns the overlays and runs a cursor session:
@@ -46,12 +49,17 @@ class CursorEngine(private val service: AccessibilityService) :
     private var trackerSize = 0
 
     private var canvas: CanvasView? = null
-    private val triggers = mutableListOf<TriggerZoneView>()
+    /** Trigger strips on screen, with their window parameters (needed to make one untouchable). */
+    private val triggers = mutableMapOf<TriggerZoneView, WindowManager.LayoutParams>()
+
+    /** Touches still being played back through each strip; it turns touchable again when its count is zero. */
+    private val passThroughs = mutableMapOf<TriggerZoneView, Int>()
     private val zones = mutableMapOf<TriggerLayout.Side, TriggerLayout.Zone>()
     private var tracker: TrackerView? = null
     private var trackerParams: WindowManager.LayoutParams? = null
     private var mapper: CursorMapper? = null
     private var screen = Point()
+    private var densityDpi = 0
     private val haptics = Haptics(service)
     private var edgeResolver: EdgeActionResolver? = null
 
@@ -77,10 +85,9 @@ class CursorEngine(private val service: AccessibilityService) :
     private val applySettingsRunnable = Runnable { if (canvas != null) applySettings() }
 
     fun start() {
-        CanvasView(service).also {
-            wm.addView(it, Overlays.canvasParams())
-            canvas = it
-        }
+        val view = CanvasView(service)
+        if (!addWindow(view, Overlays.canvasParams())) return
+        canvas = view
         applySettings()
         settings.prefs.registerOnSharedPreferenceChangeListener(settingsListener)
         LivePreview.sink = { p -> handler.post { showPreview(p) } }
@@ -142,6 +149,7 @@ class CursorEngine(private val service: AccessibilityService) :
 
     private fun updateScreen() {
         screen = Overlays.screenSize(service)
+        densityDpi = service.resources.configuration.densityDpi
         canvas?.screenWidth = screen.x
         canvas?.screenHeight = screen.y
         edgeResolver = if (settings.edgeActionsEnabled) {
@@ -166,8 +174,14 @@ class CursorEngine(private val service: AccessibilityService) :
         canvas = null
     }
 
-    /** Rotation or display size changed: rebuild the edge triggers for the new screen. */
-    fun onScreenChanged() = applySettings()
+    /**
+     * Rotation, display size or density changed: rebuild the edge triggers for the new screen.
+     * Other configuration changes (dark mode, language) leave a running session alone.
+     */
+    fun onScreenChanged() {
+        if (Overlays.screenSize(service) == screen && service.resources.configuration.densityDpi == densityDpi) return
+        applySettings()
+    }
 
     /** Trigger strips plus their thumb and cursor areas, from the simple-mode levels (SPEC.md §5–6). */
     private fun addTriggers() {
@@ -187,16 +201,16 @@ class CursorEngine(private val service: AccessibilityService) :
         for (zone in layout) {
             zones[zone.side] = zone
             val t = zone.trigger
-            TriggerZoneView(service, zone.side, this).also {
-                wm.addView(it, Overlays.triggerParams(t.width.toInt(), t.height.toInt(), t.left.toInt(), t.top.toInt()))
-                triggers += it
-            }
+            val params = Overlays.triggerParams(t.width.toInt(), t.height.toInt(), t.left.toInt(), t.top.toInt())
+            val view = TriggerZoneView(service, zone.side, zone.inwardX, zone.inwardY, this)
+            if (addWindow(view, params)) triggers[view] = params
         }
     }
 
     private fun removeTriggers() {
-        triggers.forEach(::removeView)
+        triggers.keys.forEach(::removeView)
         triggers.clear()
+        passThroughs.clear()
         zones.clear()
     }
 
@@ -209,13 +223,16 @@ class CursorEngine(private val service: AccessibilityService) :
         if (tracker == null) {
             trackerSize = Overlays.dp(service, settings.trackerSizeDp).toInt()
             val params = Overlays.trackerParams(trackerSize)
-            TrackerView(service, this).also {
-                it.doubleTapEnabled = settings.doubleTapAction != Action.NOTHING
-                it.longTapMs = settings.longTapMs.toLong()
-                wm.addView(it, params)
-                tracker = it
-                trackerParams = params
+            val view = TrackerView(service, this).apply {
+                doubleTapEnabled = settings.doubleTapAction != Action.NOTHING
+                longTapMs = settings.longTapMs.toLong()
             }
+            if (!addWindow(view, params)) {
+                mapper = null
+                return
+            }
+            tracker = view
+            trackerParams = params
         }
         moveTo(x, y)
     }
@@ -253,13 +270,15 @@ class CursorEngine(private val service: AccessibilityService) :
         canvas?.showEdge(hit)
         if (hit != null) {
             vibrate()
-            handler.postDelayed(fireEdgeRunnable, settings.edgeDelayMs.toLong())
+            // A gesture can't be injected while the finger is still down (Android would cancel
+            // it), so gesture edge actions wait for the release instead of the hold timer.
+            if (!hit.action.isGesture) handler.postDelayed(fireEdgeRunnable, settings.edgeDelayMs.toLong())
         }
     }
 
+    /** Runs the highlighted edge action at the cursor; reads the cursor before the session ends and clears it. */
     private fun fireEdgeAction() {
         val hit = armedEdge ?: return
-        endSession()
         val c = mapper?.cursor
         val x = c?.x ?: -1f
         val y = c?.y ?: -1f
@@ -267,7 +286,6 @@ class CursorEngine(private val service: AccessibilityService) :
         hit.action.perform(service, x, y)
     }
 
-    /** Finger lifted after dragging: run a highlighted edge action, otherwise start the idle timer. */
     /** Edge "volume bar": the cursor turns into a slider until the finger lifts. */
     private fun startVolumeBar() {
         val x = mapper?.cursor?.x ?: return
@@ -279,8 +297,18 @@ class CursorEngine(private val service: AccessibilityService) :
         vibrate()
     }
 
+    /** Finger lifted after dragging: run a highlighted edge action, otherwise start the idle timer. */
     private fun onDragFinished() {
         if (volumeBar != null) endSession() else if (armedEdge != null) fireEdgeAction() else scheduleHide()
+    }
+
+    /** The system took the touch away (a system gesture, say): disarm what it lit up and run nothing. */
+    private fun abandonTouch() {
+        handler.removeCallbacks(fireEdgeRunnable)
+        armedEdge = null
+        canvas?.showEdge(null)
+        canvas?.pie = null
+        if (volumeBar != null) endSession() else scheduleHide()
     }
 
     private fun endSession() {
@@ -320,14 +348,23 @@ class CursorEngine(private val service: AccessibilityService) :
     }
 
     private fun setTrackerTouchable(touchable: Boolean) {
-        val view = tracker ?: return
-        val params = trackerParams ?: return
-        params.flags = if (touchable) {
+        setTouchable(tracker ?: return, trackerParams ?: return, touchable)
+    }
+
+    /** Lets touches through one of our windows (or stops them again), so an injected touch reaches the app below. */
+    private fun setTouchable(view: View, params: WindowManager.LayoutParams, touchable: Boolean) {
+        val flags = if (touchable) {
             params.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
         } else {
             params.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
         }
-        wm.updateViewLayout(view, params)
+        if (flags == params.flags) return
+        params.flags = flags
+        try {
+            wm.updateViewLayout(view, params)
+        } catch (_: IllegalArgumentException) {
+            // The window was removed in the meantime (the triggers were rebuilt).
+        }
     }
 
     private fun vibrate() {
@@ -365,6 +402,20 @@ class CursorEngine(private val service: AccessibilityService) :
     }
 
     /**
+     * Adds an overlay window, or reports false when Android refuses it. That happens when the
+     * system has just withdrawn the service's window token (the service is being switched off
+     * or the app updated) while a strip still delivers a touch; it used to crash the app.
+     */
+    private fun addWindow(view: View, params: WindowManager.LayoutParams): Boolean = try {
+        wm.addView(view, params)
+        true
+    } catch (e: WindowManager.BadTokenException) {
+        false
+    } catch (e: IllegalStateException) {
+        false
+    }
+
+    /**
      * Always asks the window manager to drop the view: a window added just before the
      * screen locked may not report attached yet, and skipping it left an orphaned pad.
      */
@@ -385,15 +436,63 @@ class CursorEngine(private val service: AccessibilityService) :
 
     override fun onTriggerReleased(x: Float, y: Float) = onDragFinished()
 
+    override fun onTriggerCancelled() = abandonTouch()
+
+    /**
+     * A touch on a strip that wasn't a swipe inward belongs to the app underneath: make the strip
+     * untouchable for a moment and play the touch back there. A quick tap is played back as one
+     * short tap, so it lands before the user's next touch; longer presses and swipes keep their
+     * timing, so a long press on a keyboard key still gets its accents.
+     */
+    override fun onTriggerPassThrough(view: TriggerZoneView, points: List<GestureGeometry.Point>, durationMs: Long) {
+        val params = triggers[view] ?: return
+        val start = points.firstOrNull() ?: return
+        val slop = Overlays.dp(service, Defaults.CLICK_DISTANCE_DP)
+        val stationary = points.all { hypot(it.x - start.x, it.y - start.y) < slop }
+        val path = if (stationary) listOf(start) else points
+        val duration = if (stationary && durationMs < ViewConfiguration.getLongPressTimeout()) Defaults.TAP_DURATION_MS else durationMs
+        // Quick typing can overlap two playbacks: the strip stays untouchable until the last one
+        // is done, or a played-back touch could land on the strip itself.
+        passThroughs[view] = (passThroughs[view] ?: 0) + 1
+        setTouchable(view, params, false)
+        var finished = false
+        val finish = Runnable {
+            if (finished) return@Runnable
+            finished = true
+            val left = (passThroughs[view] ?: 1) - 1
+            if (left > 0) {
+                passThroughs[view] = left
+            } else {
+                passThroughs.remove(view)
+                setTouchable(view, params, true)
+            }
+        }
+        // Wait until the window manager has applied the change, or the touch would land on the strip again.
+        handler.postDelayed({
+            injector.replay(path, duration) {
+                handler.removeCallbacks(finish)
+                finish.run()
+            }
+        }, PASS_THROUGH_DELAY_MS)
+        // Never leave the strip dead if the injection's callback doesn't come.
+        handler.postDelayed(finish, PASS_THROUGH_DELAY_MS + duration + PASS_THROUGH_SAFETY_MS)
+    }
+
     // --- Tracker pad
 
     override fun onTrackerMove(centerX: Float, centerY: Float) = moveTo(centerX, centerY)
 
     override fun onTrackerTap() = actAtCursor(longTap = false)
 
-    override fun onTrackerLongTap() {
-        if (settings.longTapOpensPie) openPie() else actAtCursor(longTap = true)
+    /** Held still past the long-press time: open the pie, or buzz to say that lifting now long-presses. */
+    override fun onTrackerLongPress() {
+        if (settings.longTapOpensPie) openPie() else vibrate()
     }
+
+    /** Injected only now that the finger is off the screen: while it was down, Android would have cancelled it. */
+    override fun onTrackerLongPressRelease() = actAtCursor(longTap = true)
+
+    override fun onTrackerTouchCancelled() = abandonTouch()
 
     // --- Tracker actions pie
 
@@ -460,5 +559,11 @@ class CursorEngine(private val service: AccessibilityService) :
 
         /** Long enough for the slowest injected gesture (a 500 ms pinch). */
         const val GESTURE_SETTLE_MS = 600L
+
+        /** Time for the window manager to make a strip untouchable before a touch is played back through it. */
+        const val PASS_THROUGH_DELAY_MS = 40L
+
+        /** Extra time after a played-back touch before the strip is made touchable again regardless. */
+        const val PASS_THROUGH_SAFETY_MS = 1_000L
     }
 }

@@ -10,7 +10,14 @@ import com.opencursor.inject.GestureInjector
  * Bindable actions (SPEC.md §9). This first set covers the system buttons that
  * `performGlobalAction` provides plus gestures at the cursor; toggles and launches come later.
  */
-enum class Action(private val minSdk: Int = Build.VERSION_CODES.O) {
+enum class Action(
+    private val minSdk: Int = Build.VERSION_CODES.O,
+    /**
+     * Injected as a touch at a screen position. Android cancels injected touches while a real
+     * finger is on the screen, so these only run once the user's finger has lifted.
+     */
+    val isGesture: Boolean = false,
+) {
     NOTHING,
     BACK,
     HOME,
@@ -25,15 +32,15 @@ enum class Action(private val minSdk: Int = Build.VERSION_CODES.O) {
     APP_DRAWER(Build.VERSION_CODES.S),
 
     // Gestures performed at the cursor
-    TAP,
-    LONG_TAP,
-    DOUBLE_TAP,
-    SWIPE_UP,
-    SWIPE_DOWN,
-    SWIPE_LEFT,
-    SWIPE_RIGHT,
-    PINCH_IN,
-    PINCH_OUT,
+    TAP(isGesture = true),
+    LONG_TAP(isGesture = true),
+    DOUBLE_TAP(isGesture = true),
+    SWIPE_UP(isGesture = true),
+    SWIPE_DOWN(isGesture = true),
+    SWIPE_LEFT(isGesture = true),
+    SWIPE_RIGHT(isGesture = true),
+    PINCH_IN(isGesture = true),
+    PINCH_OUT(isGesture = true),
 
     /** As an edge action: slide left/right to set media volume. Elsewhere: shows the volume panel. */
     VOLUME_BAR;

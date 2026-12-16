@@ -21,7 +21,12 @@ object TriggerLayout {
         val centerX get() = left + width / 2f
     }
 
-    data class Zone(val side: Side, val trigger: Box, val move: Box, val cursor: Box)
+    /** [onSideEdge]: the strip runs along a side edge; otherwise it lies along the bottom edge. */
+    data class Zone(val side: Side, val trigger: Box, val move: Box, val cursor: Box, val onSideEdge: Boolean = true) {
+        /** Unit vector pointing from the strip into the screen. */
+        val inwardX: Float get() = if (!onSideEdge) 0f else if (side == Side.LEFT) 1f else -1f
+        val inwardY: Float get() = if (onSideEdge) 0f else -1f
+    }
 
     data class Levels(
         /** 0–10. Portrait: 5–10 side edge (10 = centre, 5 = bottom), 0–4 bottom edge. Landscape: the reverse split. */
@@ -53,7 +58,7 @@ object TriggerLayout {
         val cursor = cursorArea(width, height, levels.cursorArea)
         return sides.map { side ->
             val trigger = triggerArea(side, width, height, portrait, levels, triggerThickness, dp200)
-            Zone(side, trigger, moveArea(side, width, height, portrait, trigger, cursor, levels), cursor)
+            Zone(side, trigger, moveArea(side, width, height, portrait, trigger, cursor, levels), cursor, onSideEdge(portrait, levels.position))
         }
     }
 

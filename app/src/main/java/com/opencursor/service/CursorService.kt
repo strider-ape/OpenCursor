@@ -15,6 +15,7 @@ class CursorService : AccessibilityService() {
         super.onServiceConnected()
         engine?.stop()
         engine = CursorEngine(this).also { it.start() }
+        ServiceStatus.running = true
     }
 
     override fun onConfigurationChanged(newConfig: Configuration) {
@@ -31,12 +32,14 @@ class CursorService : AccessibilityService() {
     override fun onUnbind(intent: Intent?): Boolean {
         engine?.stop()
         engine = null
+        ServiceStatus.running = false
         return super.onUnbind(intent)
     }
 
     override fun onDestroy() {
         engine?.stop()
         engine = null
+        ServiceStatus.running = false
         super.onDestroy()
     }
 }

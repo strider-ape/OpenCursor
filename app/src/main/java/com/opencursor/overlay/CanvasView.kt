@@ -1,10 +1,13 @@
 package com.opencursor.overlay
 
+import android.animation.Animator
+import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
 import android.graphics.Paint
 import android.graphics.RectF
+import android.os.Build
 import android.view.View
 import com.opencursor.Defaults
 import com.opencursor.input.EdgeActionResolver
@@ -12,6 +15,9 @@ import com.opencursor.input.EdgeActionResolver
 /**
  * The full-screen, untouchable layer. It never moves; the cursor is drawn at a position
  * in screen coordinates, offset by where this window actually sits on screen.
+ *
+ * It hides itself whenever there is nothing to draw, so the system doesn't have to compose
+ * an empty full-screen layer over every app all day.
  */
 class CanvasView(context: Context) : View(context) {
 
@@ -62,7 +68,7 @@ class CanvasView(context: Context) : View(context) {
     var preview: PreviewScene? = null
         set(value) {
             field = value
-            invalidate()
+            changed()
         }
 
     private val volumeSlider = VolumeSlider(context)
@@ -71,14 +77,14 @@ class CanvasView(context: Context) : View(context) {
     var volumeLevel: Float? = null
         set(value) {
             field = value
-            invalidate()
+            changed()
         }
 
     /** Open tracker actions pie, drawn above the cursor; null when closed. */
     var pie: PieMenu? = null
         set(value) {
             field = value
-            invalidate()
+            changed()
         }
     private val piePaints = PieMenu.Paints(
         outer = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Defaults.PIE_OUTSIDE_COLOR },
@@ -107,18 +113,31 @@ class CanvasView(context: Context) : View(context) {
     private var rippleAnimator: ValueAnimator? = null
 
     init {
-        setLayerType(LAYER_TYPE_SOFTWARE, null) // shadow layers need software rendering
+        // Shadow layers on shapes need software rendering before Android 9. Since then the GPU
+        // draws them, which matters here: in software, every cursor move repainted a full-screen
+        // bitmap on the CPU and uploaded it again.
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.P) setLayerType(LAYER_TYPE_SOFTWARE, null)
+        visibility = INVISIBLE
     }
 
     fun showCursor(x: Float, y: Float) {
         cursorVisible = true
         cursorX = x
         cursorY = y
-        invalidate()
+        changed()
     }
 
     fun hideCursor() {
         cursorVisible = false
+        changed()
+    }
+
+    /** Redraws, and shows or hides the window depending on whether anything is left to draw. */
+    private fun changed() {
+        val busy = cursorVisible || preview != null || edgeHit != null || volumeLevel != null ||
+            pie != null || rippleAnimator != null
+        val wanted = if (busy) VISIBLE else INVISIBLE
+        if (visibility != wanted) visibility = wanted
         invalidate()
     }
 
@@ -126,7 +145,7 @@ class CanvasView(context: Context) : View(context) {
     fun showEdge(hit: EdgeActionResolver.Hit?) {
         if (hit == edgeHit) return
         edgeHit = hit
-        invalidate()
+        changed()
     }
 
     /** Expanding, fading circle at a tap point (SPEC.md §10 click feedback). */
@@ -140,8 +159,17 @@ class CanvasView(context: Context) : View(context) {
                 rippleProgress = it.animatedValue as Float
                 invalidate()
             }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: Animator) {
+                    if (rippleAnimator !== animation) return
+                    rippleAnimator = null
+                    rippleProgress = -1f
+                    changed()
+                }
+            })
             start()
         }
+        changed()
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -167,7 +195,6 @@ class CanvasView(context: Context) : View(context) {
         canvas.drawCircle(cx, cy, dotRadius, dot)
         pie?.draw(canvas, ox, oy, piePaints)
     }
-
 
     private fun drawEdge(canvas: Canvas, hit: EdgeActionResolver.Hit, ox: Float, oy: Float) {
         val w = screenWidth.toFloat()

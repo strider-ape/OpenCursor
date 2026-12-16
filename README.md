@@ -12,8 +12,11 @@ the Quick Cursor app. It shares no code or assets with it and is not affiliated 
 ## Features
 
 - **Edge triggers** on the left and right edges (or along the bottom edge in landscape),
-  with adjustable position, length and thickness
-- **Tracker pad**: tap to tap at the cursor, hold to long-press, flick or touch elsewhere to hide
+  with adjustable position, length and thickness. Only a swipe into the screen calls the
+  cursor: taps, long presses and scrolls that start on a strip go through to the app below,
+  so keyboard keys and buttons at the edges keep working
+- **Tracker pad**: tap to tap at the cursor, hold until it buzzes and lift to long-press,
+  flick or touch elsewhere to hide
 - **Cursor movement** with 12 speed levels and an adjustable reach, laid out the same way as Quick Cursor
 - **Action pie**: hold the pad, slide toward one of 8 slices, let go to run it at the cursor
 - **Edge actions**: push the cursor past a screen edge to run an action, including a
@@ -37,8 +40,9 @@ the Quick Cursor app. It shares no code or assets with it and is not affiliated 
 
 1. Swipe in from a side edge, a little below the middle of the screen.
 2. Keep your thumb on the round pad and move it to aim the cursor.
-3. Lift, then tap the pad to tap where the cursor points. Hold the pad to long-press,
-   or to open the action pie if you turned that on.
+3. Lift, then tap the pad to tap where the cursor points. To long-press, hold the pad until
+   it buzzes and its ring turns orange, then lift. If you turned on the action pie, holding
+   the pad opens the pie instead.
 4. Touch anywhere else, flick the pad, or wait two seconds to hide it.
 
 Every option is explained on its own settings page inside the app.
