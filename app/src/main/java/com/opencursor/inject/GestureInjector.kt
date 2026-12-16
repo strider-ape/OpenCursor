@@ -5,11 +5,14 @@ import android.accessibilityservice.GestureDescription
 import android.graphics.Path
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.ViewConfiguration
 import com.opencursor.Defaults
 import com.opencursor.inject.GestureGeometry.Point
+import com.opencursor.inject.GestureGeometry.Segment
 import com.opencursor.inject.GestureGeometry.Stroke
+import com.opencursor.inject.GestureGeometry.TimedPoint
 import com.opencursor.overlay.Overlays
 
 /**
@@ -52,6 +55,80 @@ class GestureInjector(private val service: AccessibilityService) {
         perform(listOf(Stroke(points, 0, durationMs.coerceIn(Defaults.TAP_DURATION_MS, MAX_REPLAY_MS))), onDone)
     }
 
+    /**
+     * Plays back a recorded drag as one unbroken touch along [path], keeping its timing.
+     * [longPressFirst] holds still at the start for a long press first; [tailMs] holds still
+     * at the end before lifting.
+     *
+     * A stroke moves at an even speed, so the drag is sent as a chain of legs, each continuing
+     * the last one's stroke. Moving legs are sent together: Android queues each behind the one
+     * before. But Android sends no events while a finger holds still and starts each leg right
+     * after the last event it sent, so a leg after a still one is sent only once the still time
+     * is over; a still leg in the middle isn't sent at all (Android refuses a leg with no
+     * events). [onDone] runs once, when the touch lifts or anything cancels it.
+     */
+    fun drag(path: List<TimedPoint>, longPressFirst: Boolean, tailMs: Long, onDone: () -> Unit = {}) {
+        val screen = Overlays.screenSize(service)
+        val hold = if (longPressFirst) longTapDurationMs() else 0L
+        val segments = GestureGeometry.dragSegments(path, hold, tailMs, screen.x, screen.y, DRAG_SEGMENT_MS)
+        if (segments.isEmpty()) return onDone()
+        // The first leg puts the finger down and the last one lifts it; the rest are sent only if they move.
+        val sent = segments.indices.filter { it == 0 || it == segments.lastIndex || segments[it].points.size > 1 }
+        val gestures = try {
+            var stroke: GestureDescription.StrokeDescription? = null
+            sent.associateWith { i ->
+                val segment = segments[i]
+                val more = i != segments.lastIndex
+                val next = stroke?.continueStroke(segment.toPath(), 0, segment.durationMs, more)
+                    ?: GestureDescription.StrokeDescription(segment.toPath(), 0, segment.durationMs, more)
+                stroke = next
+                GestureDescription.Builder().addStroke(next).build()
+            }
+        } catch (e: RuntimeException) {
+            Log.w(TAG, "Skipped a drag Android refused", e)
+            return onDone()
+        }
+        val token = Any()
+        var finished = false
+        val finish = {
+            if (!finished) {
+                finished = true
+                handler.removeCallbacksAndMessages(token)
+                onDone()
+            }
+        }
+        val start = SystemClock.uptimeMillis()
+        var elapsed = 0L
+        var sendAt = 0L
+        for ((i, segment) in segments.withIndex()) {
+            val gesture = gestures[i]
+            if (gesture != null) {
+                val last = i == segments.lastIndex
+                val callback = object : AccessibilityService.GestureResultCallback() {
+                    override fun onCompleted(gestureDescription: GestureDescription?) {
+                        if (last) finish()
+                    }
+
+                    override fun onCancelled(gestureDescription: GestureDescription?) {
+                        Log.d(TAG, "Drag cancelled (a real touch or another gesture interrupted it)")
+                        finish()
+                    }
+                }
+                handler.postAtTime({
+                    val ok = try {
+                        service.dispatchGesture(gesture, callback, null)
+                    } catch (e: RuntimeException) {
+                        Log.w(TAG, "Couldn't dispatch a drag", e)
+                        false
+                    }
+                    if (!ok) finish()
+                }, token, start + sendAt)
+            }
+            elapsed += segment.durationMs
+            if (segment.points.size == 1) sendAt = elapsed
+        }
+    }
+
     private inline fun at(x: Float, y: Float, noinline onDone: () -> Unit, strokes: () -> List<Stroke>) {
         if (x < 0 || y < 0) return onDone()
         perform(strokes(), onDone)
@@ -84,14 +161,15 @@ class GestureInjector(private val service: AccessibilityService) {
         if (!sent) onDone()
     }
 
-    private fun Stroke.toAndroid(): GestureDescription.StrokeDescription {
-        val path = Path().apply {
-            moveTo(points[0].x, points[0].y)
-            // A single point becomes a zero-length line: Android treats that as a touch that doesn't move.
-            if (points.size == 1) lineTo(points[0].x, points[0].y)
-            for (i in 1 until points.size) lineTo(points[i].x, points[i].y)
-        }
-        return GestureDescription.StrokeDescription(path, startMs, durationMs)
+    private fun Stroke.toAndroid() = GestureDescription.StrokeDescription(pathThrough(points), startMs, durationMs)
+
+    private fun Segment.toPath() = pathThrough(points)
+
+    private fun pathThrough(points: List<Point>) = Path().apply {
+        moveTo(points[0].x, points[0].y)
+        // A single point becomes a zero-length line: Android treats that as a touch that doesn't move.
+        if (points.size == 1) lineTo(points[0].x, points[0].y)
+        for (i in 1 until points.size) lineTo(points[i].x, points[i].y)
     }
 
     private fun longTapDurationMs() =
@@ -107,5 +185,8 @@ class GestureInjector(private val service: AccessibilityService) {
 
         /** Longest touch we play back; anything longer is sped up to fit. */
         const val MAX_REPLAY_MS = 5_000L
+
+        /** Shortest leg of a played-back drag: about three frames, enough to keep its changes of speed. */
+        const val DRAG_SEGMENT_MS = 48L
     }
 }

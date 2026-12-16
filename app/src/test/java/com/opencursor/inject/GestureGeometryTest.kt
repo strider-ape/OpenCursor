@@ -1,6 +1,7 @@
 package com.opencursor.inject
 
 import com.opencursor.inject.GestureGeometry.Point
+import com.opencursor.inject.GestureGeometry.Segment
 import com.opencursor.inject.GestureGeometry.Stroke
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
@@ -76,5 +77,63 @@ class GestureGeometryTest {
     fun gestureLargerThanTheScreenIsClamped() {
         val huge = listOf(Stroke(listOf(Point(-500f, 100f), Point(2000f, 100f)), 0, 300))
         assertOnScreen(fit(huge))
+    }
+    private fun timed(vararg p: Triple<Float, Float, Long>) = p.map { GestureGeometry.TimedPoint(it.first, it.second, it.third) }
+
+    private fun drag(path: List<GestureGeometry.TimedPoint>, hold: Long = 0, tail: Long = 0) =
+        GestureGeometry.dragSegments(path, hold, tail, w, h, minSegmentMs = 48)
+
+    @Test
+    fun dragLegsJoinExactlyOnWholePixels() {
+        val path = (0..30).map { i -> GestureGeometry.TimedPoint(100.3f + i * 7.7f, 900.6f - i * 3.1f, i * 16L) }
+        val legs = drag(path, hold = 600, tail = 60)
+        legs.zipWithNext().forEach { (a, b) -> assertEquals(a.points.last(), b.points.first()) }
+        for (p in legs.flatMap { it.points }) {
+            assertEquals(p.x, Math.round(p.x).toFloat(), 0f)
+            assertEquals(p.y, Math.round(p.y).toFloat(), 0f)
+        }
+    }
+
+    @Test
+    fun dragKeepsItsTiming() {
+        val path = (0..30).map { i -> GestureGeometry.TimedPoint(100f + i * 8, 900f, i * 16L) }
+        val legs = drag(path, hold = 600, tail = 60)
+        assertEquals(600 + 30 * 16 + 60L, legs.sumOf { it.durationMs })
+        // Long-press first: one still point, then legs of at least 48 ms, then a still tail.
+        assertEquals(Segment(listOf(Point(100f, 900f)), 600), legs.first())
+        assertEquals(Segment(listOf(Point(340f, 900f)), 60), legs.last())
+        legs.drop(1).dropLast(2).forEach { assertTrue(it.durationMs >= 48) }
+    }
+
+    @Test
+    fun plainDragStartsMovingAtOnce() {
+        val legs = drag(timed(Triple(500f, 500f, 0L), Triple(520f, 500f, 16L), Triple(560f, 500f, 64L)))
+        assertTrue(legs.first().points.size > 1)
+        assertEquals(64L, legs.sumOf { it.durationMs })
+    }
+
+    @Test
+    fun dragPointsAreKeptOnScreen() {
+        val legs = drag(timed(Triple(-20f, 10f, 0L), Triple(500f, -5f, 50L), Triple(1200f, 2500f, 100L)), tail = 60)
+        for (p in legs.flatMap { it.points }) assertTrue("$p", p.x in 0f..(w - 1f) && p.y in 0f..(h - 1f))
+    }
+    @Test
+    fun aRestMidDragBecomesAStillLeg() {
+        val legs = drag(timed(Triple(0f, 0f, 0L), Triple(10f, 0f, 16L), Triple(10f, 0f, 500L), Triple(30f, 0f, 516L)), tail = 60)
+        assertEquals(
+            listOf(
+                Segment(listOf(Point(0f, 0f), Point(10f, 0f)), 16),
+                Segment(listOf(Point(10f, 0f)), 484),
+                Segment(listOf(Point(10f, 0f), Point(30f, 0f)), 16),
+                Segment(listOf(Point(30f, 0f)), 60),
+            ),
+            legs,
+        )
+    }
+
+    @Test
+    fun aRestRightAfterTheLongPressLengthensIt() {
+        val legs = drag(timed(Triple(5f, 5f, 0L), Triple(5f, 5f, 100L), Triple(20f, 5f, 116L)), hold = 600)
+        assertEquals(listOf(Segment(listOf(Point(5f, 5f)), 700), Segment(listOf(Point(5f, 5f), Point(20f, 5f)), 16)), legs)
     }
 }

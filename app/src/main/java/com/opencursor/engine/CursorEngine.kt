@@ -12,6 +12,7 @@ import android.graphics.Point
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.os.SystemClock
 import android.view.View
 import android.view.ViewConfiguration
 import android.view.WindowManager
@@ -19,6 +20,7 @@ import androidx.core.content.ContextCompat
 import com.opencursor.Defaults
 import com.opencursor.actions.Action
 import com.opencursor.feedback.Haptics
+import com.opencursor.inject.DragRecorder
 import com.opencursor.inject.GestureGeometry
 import com.opencursor.inject.GestureInjector
 import com.opencursor.input.CursorMapper
@@ -71,6 +73,9 @@ class CursorEngine(private val service: AccessibilityService) :
 
     /** True while one of our own gestures is being injected. */
     private var injecting = false
+
+    /** Set while the pad traces a drag; it's played back when the finger lifts. */
+    private var drag: DragRecorder? = null
 
     private val hideRunnable = Runnable { endSession() }
     private val clearPreviewRunnable = Runnable { canvas?.preview = null }
@@ -226,6 +231,7 @@ class CursorEngine(private val service: AccessibilityService) :
             val view = TrackerView(service, this).apply {
                 doubleTapEnabled = settings.doubleTapAction != Action.NOTHING
                 longTapMs = settings.longTapMs.toLong()
+                holdToDrag = settings.holdToDrag
             }
             if (!addWindow(view, params)) {
                 mapper = null
@@ -256,6 +262,12 @@ class CursorEngine(private val service: AccessibilityService) :
             return
         }
         canvas?.showCursor(cursor.x, cursor.y)
+        drag?.let {
+            // A drag only traces a path: pushing past an edge mid-drag runs no edge action.
+            it.add(cursor.x, cursor.y, SystemClock.uptimeMillis())
+            canvas?.extendTrail(cursor.x, cursor.y)
+            return
+        }
         updateEdge(edgeResolver?.resolve(m.unclamped))
     }
 
@@ -308,6 +320,8 @@ class CursorEngine(private val service: AccessibilityService) :
         armedEdge = null
         canvas?.showEdge(null)
         canvas?.pie = null
+        drag = null
+        canvas?.clearTrail()
         if (volumeBar != null) endSession() else scheduleHide()
     }
 
@@ -322,6 +336,8 @@ class CursorEngine(private val service: AccessibilityService) :
         tracker = null
         trackerParams = null
         mapper = null
+        drag = null
+        canvas?.clearTrail()
         canvas?.pie = null
         canvas?.hideCursor()
     }
@@ -493,6 +509,35 @@ class CursorEngine(private val service: AccessibilityService) :
     override fun onTrackerLongPressRelease() = actAtCursor(longTap = true)
 
     override fun onTrackerTouchCancelled() = abandonTouch()
+
+    /** Second buzz: a drag started now picks up what's under the cursor with a long press first. */
+    override fun onTrackerLongPressHeld() = vibrate()
+
+    override fun onTrackerDragStart(fromLongPress: Boolean) {
+        val c = mapper?.cursor ?: return
+        handler.removeCallbacks(fireEdgeRunnable)
+        armedEdge = null
+        canvas?.showEdge(null)
+        drag = DragRecorder(c.x, c.y, SystemClock.uptimeMillis(), fromLongPress)
+        canvas?.startTrail(c.x, c.y)
+    }
+
+    /**
+     * Plays the traced drag back at the cursor's path, now that the finger is off the screen.
+     * The dotted line stays until it has finished: touching the screen before then cancels it.
+     */
+    override fun onTrackerDragRelease() {
+        val d = drag ?: return scheduleHide()
+        drag = null
+        injecting = true
+        setTrackerTouchable(false)
+        injector.drag(d.path, d.fromLongPress, d.tailMs(SystemClock.uptimeMillis())) {
+            setTrackerTouchable(true)
+            canvas?.clearTrail()
+            handler.postDelayed({ injecting = false }, 50)
+            scheduleHide()
+        }
+    }
 
     // --- Tracker actions pie
 

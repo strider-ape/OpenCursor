@@ -1,6 +1,7 @@
 package com.opencursor.inject
 
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 /**
  * Gesture shapes in screen pixels, before they become Android strokes. Kept free of
@@ -12,6 +13,15 @@ import kotlin.math.hypot
 object GestureGeometry {
 
     data class Point(val x: Float, val y: Float)
+
+    /** A point of a recorded path, [t] milliseconds after the path started. */
+    data class TimedPoint(val x: Float, val y: Float, val t: Long)
+
+    /**
+     * One leg of a touch that is played back as a chain: the finger moves along [points] at an
+     * even speed over [durationMs]. A single point holds still for that long.
+     */
+    data class Segment(val points: List<Point>, val durationMs: Long)
 
     /** One finger: its path, and when it starts and how long it takes, in milliseconds. */
     data class Stroke(val points: List<Point>, val startMs: Long, val durationMs: Long) {
@@ -67,4 +77,59 @@ object GestureGeometry {
         hi > max -> max - hi
         else -> 0f
     }
+    /**
+     * Splits a recorded drag into legs that play back one after another as one unbroken touch.
+     * Moving legs last at least [minSegmentMs], so the playback keeps the drag's changes of
+     * speed. Wherever the finger rested, a still leg (one point) holds it there. [holdMs] holds
+     * still at the start first (to long-press before dragging); [tailMs] holds still at the end
+     * before lifting, so the app doesn't see a fling.
+     *
+     * Every point is snapped to a whole pixel on screen: Android continues a stroke only from
+     * exactly where the previous leg ended.
+     */
+    fun dragSegments(path: List<TimedPoint>, holdMs: Long, tailMs: Long, width: Int, height: Int, minSegmentMs: Long): List<Segment> {
+        if (path.isEmpty()) return emptyList()
+        val points = path.map { TimedPoint(snap(it.x, width), snap(it.y, height), it.t) }
+        val segments = mutableListOf<Segment>()
+        fun still(at: Point, ms: Long) {
+            if (ms <= 0) return
+            val last = segments.lastOrNull()
+            if (last != null && last.points.size == 1 && last.points[0] == at) {
+                segments[segments.lastIndex] = Segment(last.points, last.durationMs + ms)
+            } else {
+                segments += Segment(listOf(at), ms)
+            }
+        }
+        val first = Point(points[0].x, points[0].y)
+        still(first, holdMs)
+        val leg = mutableListOf(first)
+        var legStart = points[0].t
+        var legEnd = points[0].t
+        fun closeLeg() {
+            if (leg.size > 1) segments += Segment(leg.toList(), (legEnd - legStart).coerceAtLeast(1))
+            val end = leg.last()
+            leg.clear()
+            leg += end
+            legStart = legEnd
+        }
+        for (p in points.drop(1)) {
+            val point = Point(p.x, p.y)
+            if (point == leg.last()) {
+                // Resting: end the moving leg, then hold still until this point's time.
+                closeLeg()
+                still(point, p.t - legEnd)
+                legStart = p.t
+                legEnd = p.t
+            } else {
+                leg += point
+                legEnd = p.t
+                if (legEnd - legStart >= minSegmentMs) closeLeg()
+            }
+        }
+        closeLeg()
+        still(leg.last(), tailMs)
+        return segments
+    }
+
+    private fun snap(v: Float, size: Int) = v.roundToInt().coerceIn(0, size - 1).toFloat()
 }

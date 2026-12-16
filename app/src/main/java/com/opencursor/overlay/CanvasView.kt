@@ -5,12 +5,15 @@ import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
 import android.content.Context
 import android.graphics.Canvas
+import android.graphics.DashPathEffect
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.os.Build
 import android.view.View
 import com.opencursor.Defaults
 import com.opencursor.input.EdgeActionResolver
+import kotlin.math.hypot
 
 /**
  * The full-screen, untouchable layer. It never moves; the cursor is drawn at a position
@@ -58,6 +61,29 @@ class CanvasView(context: Context) : View(context) {
         isFakeBoldText = true
         setShadowLayer(4f, 0f, 0f, 0xAA000000.toInt())
     }
+    private val trailPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = Overlays.dp(context, 4f)
+        strokeCap = Paint.Cap.ROUND
+        color = Defaults.EDGE_COLOR
+        // Round caps on near-zero dashes draw a dotted line.
+        pathEffect = DashPathEffect(floatArrayOf(0.1f, Overlays.dp(context, 9f)), 0f)
+    }
+    private val trailStartPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeWidth = Overlays.dp(context, 3f)
+        color = Defaults.EDGE_COLOR
+    }
+    private val trailStartRadius = Overlays.dp(context, 7f)
+    private val trailStep = Overlays.dp(context, 1f)
+
+    /** A drag being traced, in screen coordinates; empty when there is none. */
+    private val trail = Path()
+    private var trailVisible = false
+    private var trailStartX = 0f
+    private var trailStartY = 0f
+    private var trailEndX = 0f
+    private var trailEndY = 0f
     private val barThickness = Overlays.dp(context, Defaults.EDGE_BAR_DP)
     private val labelInset = Overlays.dp(context, 28f)
     private var edgeHit: EdgeActionResolver.Hit? = null
@@ -135,10 +161,37 @@ class CanvasView(context: Context) : View(context) {
     /** Redraws, and shows or hides the window depending on whether anything is left to draw. */
     private fun changed() {
         val busy = cursorVisible || preview != null || edgeHit != null || volumeLevel != null ||
-            pie != null || rippleAnimator != null
+            pie != null || rippleAnimator != null || trailVisible
         val wanted = if (busy) VISIBLE else INVISIBLE
         if (visibility != wanted) visibility = wanted
         invalidate()
+    }
+
+    /** Starts the dotted line that shows a drag being traced from ([x], [y]). */
+    fun startTrail(x: Float, y: Float) {
+        trail.rewind()
+        trail.moveTo(x, y)
+        trailStartX = x
+        trailStartY = y
+        trailEndX = x
+        trailEndY = y
+        trailVisible = true
+        changed()
+    }
+
+    fun extendTrail(x: Float, y: Float) {
+        if (!trailVisible || hypot(x - trailEndX, y - trailEndY) < trailStep) return
+        trail.lineTo(x, y)
+        trailEndX = x
+        trailEndY = y
+        invalidate()
+    }
+
+    fun clearTrail() {
+        if (!trailVisible) return
+        trailVisible = false
+        trail.rewind()
+        changed()
     }
 
     /** Highlights the selected edge segment and names its action; null clears it. */
@@ -186,6 +239,14 @@ class CanvasView(context: Context) : View(context) {
         preview?.let { previewPainter.draw(canvas, it, ox, oy, screenWidth, screenHeight) }
         edgeHit?.let { drawEdge(canvas, it, ox, oy) }
         volumeLevel?.let { volumeSlider.draw(canvas, it, screenWidth / 2f - ox, screenHeight * 0.08f - oy, screenWidth) }
+
+        if (trailVisible) {
+            canvas.save()
+            canvas.translate(-ox, -oy)
+            canvas.drawPath(trail, trailPaint)
+            canvas.drawCircle(trailStartX, trailStartY, trailStartRadius, trailStartPaint)
+            canvas.restore()
+        }
 
         if (!cursorVisible) return
         val cx = cursorX - ox

@@ -250,6 +250,13 @@ private fun ColumnScope.GesturesPage(s: Settings, save: Save) {
             "Long press opens action pie", s.longTapOpensPie,
             "On: holding the pad opens the action pie. Off: hold the pad until it buzzes, then lift to long-press where the cursor points.",
         ) { save { longTapOpensPie = it } }
+        SwitchRow(
+            "Hold, then move to drag", s.holdToDrag,
+            "Hold the pad until it buzzes, then move it: the cursor drags from where it pointed, like a finger " +
+                "(scroll, move a slider, pull to refresh). Keep holding until a second buzz to long-press first, " +
+                "to move an icon or select text. The drag plays back when you lift; wait for the dotted line to " +
+                "go. Not available while long press opens the pie.",
+        ) { save { holdToDrag = it } }
     }
 }
 

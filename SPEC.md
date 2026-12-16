@@ -283,6 +283,20 @@ Android's own rules, checked in the AOSP source (`MotionEventInjector`, `Gesture
     the long press is injected when the finger lifts. Moving away first cancels it.
   - **Gesture edge actions (§6):** swipes, pinches and taps bound to an edge run on release,
     not after the hold delay. Non-gesture edge actions still run after the hold delay.
+  - **Drag (new, §7):** moving the pad after the long-press buzz traces a drag from the
+    cursor (a dotted line); it is replayed with its timing when the finger lifts, as one
+    unbroken touch. Holding one more system long-press timeout first (a second buzz, a
+    second ring) starts the replay with a long press of 1.5 × the system long-press timeout.
+    Setting: *Hold, then move to drag* (on by default; off while long press opens the pie).
+- A stroke moves at an even speed along its path, so a drag is sent as a chain of
+  `continueStroke` legs, each moving leg at least 48 ms long. Android continues a stroke only
+  from exactly the point the previous leg ended on, so every point is snapped to a whole pixel.
+- Android sends no events while a stroke holds still, refuses a leg that would send none,
+  and starts a queued leg right after the last event it sent. So the first leg (the
+  long-press hold, if any) puts the finger down, a rest in the middle of a drag isn't sent
+  at all, and the leg after a rest is sent only once the rest is over. Before lifting, the
+  touch holds still for as long as the finger did, kept within 60–400 ms, so the app sees
+  no fling (`VelocityTracker` counts a pointer still for 40 ms as stopped).
 - `StrokeDescription` throws on any negative coordinate, so every gesture is moved whole
   onto the screen before it is sent (a swipe up near the top keeps its length).
 - **Trigger zones (§5):** a touch that doesn't swipe into the screen is recorded and played

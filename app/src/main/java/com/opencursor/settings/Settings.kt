@@ -57,6 +57,7 @@ class Settings(val prefs: SharedPreferences) {
     var hideOnFling by bool("hideOnFling", Defaults.HIDE_ON_FLING)
     var hideOnOutsideTouch by bool("hideOnOutsideTouch", true)
     var doubleTapAction by action("doubleTapAction", Defaults.DOUBLE_TAP_ACTION)
+    var holdToDrag by bool("holdToDrag", true)
 
     // Tracker actions pie
     var longTapOpensPie by bool("longTapOpensPie", false)

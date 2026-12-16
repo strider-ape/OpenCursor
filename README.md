@@ -17,6 +17,10 @@ the Quick Cursor app. It shares no code or assets with it and is not affiliated 
   so keyboard keys and buttons at the edges keep working
 - **Tracker pad**: tap to tap at the cursor, hold until it buzzes and lift to long-press,
   flick or touch elsewhere to hide
+- **Drag at the cursor**: hold the pad until it buzzes, then move it to drag from the cursor
+  like a finger (scroll, move a slider). Hold until a second buzz to long-press first, to
+  move a home-screen icon or select text. A dotted line shows the drag, which plays back
+  when you lift
 - **Cursor movement** with 12 speed levels and an adjustable reach, laid out the same way as Quick Cursor
 - **Action pie**: hold the pad, slide toward one of 8 slices, let go to run it at the cursor
 - **Edge actions**: push the cursor past a screen edge to run an action, including a
@@ -43,7 +47,10 @@ the Quick Cursor app. It shares no code or assets with it and is not affiliated 
 3. Lift, then tap the pad to tap where the cursor points. To long-press, hold the pad until
    it buzzes and its ring turns orange, then lift. If you turned on the action pie, holding
    the pad opens the pie instead.
-4. Touch anywhere else, flick the pad, or wait two seconds to hide it.
+4. To drag from the cursor, hold the pad until it buzzes, then move it: a dotted line shows
+   the drag, and it plays back once you lift. To pick something up first (an icon, a word to
+   select), keep holding until it buzzes again and a second ring appears, then move.
+5. Touch anywhere else, flick the pad, or wait two seconds to hide it.
 
 Every option is explained on its own settings page inside the app.
 
